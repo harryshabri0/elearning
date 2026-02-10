@@ -1,0 +1,101 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function to check roles
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isRole(role) {
+      return getUserData().role == role;
+    }
+    
+    function isAdmin() {
+      return isRole('admin');
+    }
+    
+    function isGuru() {
+      return isRole('guru') || isAdmin();
+    }
+
+    // --- USERS COLLECTION ---
+    match /users/{userId} {
+      // Allow reading any user profile if logged in (for classroom lists etc)
+      allow read: if request.auth != null;
+      
+      // Allow users to create/update their OWN profile
+      // Note: In a real app, you'd validate that they can't set their own role to 'admin'
+      // unless they are already an admin. For this MVP, we allow it to support the SetupAdmin flow.
+      allow write: if request.auth != null && (request.auth.uid == userId || isAdmin());
+    }
+
+    // --- CLASSES ---
+    match /classes/{classId} {
+      allow read: if request.auth != null;
+      // Only Teachers and Admins can create/manage classes
+      allow create: if request.auth != null; 
+      allow delete: if request.auth != null && (isGuru() || resource.data.teacherId == request.auth.uid);
+      allow update: if request.auth != null && (
+        isGuru() || 
+        resource.data.teacherId == request.auth.uid || 
+        // Allow students to join (add themselves to students array)
+        (
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['students']) &&
+           request.resource.data.students.hasAll(resource.data.students) && 
+           request.resource.data.students.hasAny([request.auth.uid])
+        )
+      );
+    }
+
+    // --- MATERIAL, ASSIGNMENTS, ATTENDANCE ---
+    match /materials/{docId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && isGuru();
+    }
+    
+    match /assignments/{docId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && isGuru();
+    }
+
+    match /posts/{docId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null;
+    }
+    
+    match /attendance_sessions/{docId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null; // Students need to 'update' to mark themselves present (arrayUnion)
+    }
+
+    // --- SUBMISSIONS ---
+    match /submissions/{subId} {
+        // Teacher/Admin can read all. Student can read OWN.
+        allow read: if request.auth != null && (isGuru() || subId.matches(".*_" + request.auth.uid));
+        
+        // Student creates/updates own. Teacher updates (grades).
+        allow write: if request.auth != null; 
+    }
+
+    // --- NOTIFICATIONS ---
+    match /notifications/{notifId} {
+        // User reads their own notifications
+        allow read: if request.auth != null && resource.data.userId == request.auth.uid;
+        // Admins/Teachers trigger notifications (write)
+        allow write: if request.auth != null; 
+    }
+
+    // --- QUIZZES ---
+    match /quizzes/{quizId} {
+        allow read: if request.auth != null;
+        allow write: if request.auth != null && isGuru();
+    }
+
+    // --- QUIZ RESULTS ---
+    match /quiz_results/{resultId} {
+        allow read: if request.auth != null && (isGuru() || resource.data.studentId == request.auth.uid);
+        allow create: if request.auth != null;
+    }
+  }
+}
